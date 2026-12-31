@@ -145,7 +145,16 @@ MONEY_PATTERNS = (
     re.compile(r"\b(?:rs\.?|pkr)\s*([\d][\d,]*)\b", re.I),
     re.compile(r"\b([\d][\d,]*)\s*/-", re.I),
     re.compile(r"\b([\d][\d,]*)\s*(?:rupees|rupay|rupaye)\b", re.I),
+    re.compile(r"([\d][\d,]*)\s*(?:روپے|روپیہ)"),
     re.compile(r"\btotal\s*[:=]?\s*(?:rs\.?|pkr)?\s*([\d][\d,]*)\b", re.I),
+)
+
+# USD is kept in its own column and never converted to PKR: a guessed
+# exchange rate would invent money the chat never stated.
+USD_PATTERNS = (
+    re.compile(r"\$\s*([\d][\d,]*(?:\.\d{1,2})?)\b"),
+    re.compile(r"\b(?:usd|dollars?)\s*([\d][\d,]*(?:\.\d{1,2})?)\b", re.I),
+    re.compile(r"\b([\d][\d,]*(?:\.\d{1,2})?)\s*(?:usd|dollars?)\b", re.I),
 )
 
 PHONE_RE = re.compile(r"(?:\+92|0092|0)[- ]?(3\d{2})[- ]?(\d{7})\b")
@@ -153,28 +162,29 @@ PHONE_RE = re.compile(r"(?:\+92|0092|0)[- ]?(3\d{2})[- ]?(\d{7})\b")
 ADDRESS_CUES = (
     "house", "street", "block", "phase", "town", "road", "mohalla",
     "gali", "flat", "address", "near", "sector", "colony", "chowk",
-    "bazaar", "market", "ghar no", "makaan",
+    "bazaar", "market", "ghar no", "makaan", "گھر", "گلی", "محلہ", "پتہ",
 )
 
 INTENT_WORDS = (
     "order", "chahiye", "chaiye", "mangwa", "book kar", "booking",
     "deliver kar", "bhej do", "bhej dein", "send kar", "lena hai",
-    "le loon", "buy", "purchase",
+    "le loon", "buy", "purchase", "چاہیے", "آرڈر", "بھیج دیں", "منگوا",
 )
 
 STATUS_RULES = (
     ("Delivered", ("delivered", "mil gaya", "mil gya", "receive ho gaya",
-                   "received", "pohanch gaya", "ponch gaya")),
+                   "received", "pohanch gaya", "ponch gaya", "مل گیا",
+                   "پہنچ گیا")),
     ("Dispatched", ("dispatched", "dispatch", "bhej diya", "bhej dia",
                     "bhej di", "sent", "rider nikal", "on the way",
-                    "rawana")),
+                    "rawana", "بھیج دیا", "روانہ")),
     ("Confirmed", ("confirmed", "confirm kar", "confirm ho", "order done",
-                   "book ho gaya", "pakka")),
+                   "book ho gaya", "pakka", "تصدیق", "پکا")),
 )
 
 PAYMENT_RULES = (
     ("COD", ("cod", "cash on delivery")),
-    ("Paid", ("paid", "payment kar di", "payment ho gayi", "easypaisa",
+    ("Paid", ("paid", "payment kar di", "payment ho gayi", "easypaisa", "ادائیگی",
               "jazzcash", "bank transfer", "advance bhej")),
 )
 
@@ -186,6 +196,7 @@ class Order:
     texts: list[str] = field(default_factory=list)
     quantity: int | None = None
     amount_pkr: int | None = None
+    amount_usd: float | None = None
     phone: str = ""
     address_hint: str = ""
     status: str = "Pending"
@@ -201,7 +212,7 @@ class Order:
         reasons = []
         if not self.phone:
             reasons.append("no phone in chat")
-        if self.amount_pkr is None:
+        if self.amount_pkr is None and self.amount_usd is None:
             reasons.append("no amount in chat")
         if self.quantity is None:
             reasons.append("no quantity in chat")
@@ -219,6 +230,14 @@ def _first_int(patterns, text: str) -> int | None:
         match = pattern.search(text)
         if match:
             return int(match.group(1).replace(",", ""))
+    return None
+
+
+def _first_float(patterns, text: str) -> float | None:
+    for pattern in patterns:
+        match = pattern.search(text)
+        if match:
+            return float(match.group(1).replace(",", ""))
     return None
 
 
@@ -265,7 +284,8 @@ def _is_order_start(text: str) -> bool:
     low = text.lower()
     has_intent = any(w in low for w in INTENT_WORDS)
     has_qty = _first_int(QTY_PATTERNS, text) is not None
-    has_money = _first_int(MONEY_PATTERNS, text) is not None
+    has_money = (_first_int(MONEY_PATTERNS, text) is not None
+                 or _first_float(USD_PATTERNS, text) is not None)
     return has_intent or (has_qty and has_money) or (has_qty and has_intent)
 
 
@@ -276,6 +296,7 @@ def _carries_order_detail(text: str) -> bool:
         or _status(text)
         or _payment(text)
         or _first_int(MONEY_PATTERNS, text) is not None
+        or _first_float(USD_PATTERNS, text) is not None
         or _first_int(QTY_PATTERNS, text) is not None
     )
 
@@ -343,6 +364,9 @@ def _absorb(order: Order, msg: Message) -> None:
     amount = _first_int(MONEY_PATTERNS, msg.text)
     if amount is not None:
         order.amount_pkr = amount  # latest stated amount wins (totals)
+    usd = _first_float(USD_PATTERNS, msg.text)
+    if usd is not None:
+        order.amount_usd = usd
     phone = _phone(msg.text)
     if phone and not order.phone:
         order.phone = phone
@@ -363,7 +387,7 @@ def _absorb(order: Order, msg: Message) -> None:
 
 COLUMNS = (
     "Order", "Date", "Time", "Customer", "Item / chat text", "Quantity",
-    "Amount (PKR)", "Phone", "Address hint", "Status", "Payment",
+    "Amount (PKR)", "Amount (USD)", "Phone", "Address hint", "Status", "Payment",
     "Needs review", "Review reasons",
 )
 
@@ -380,6 +404,7 @@ def order_rows(orders: list[Order]) -> list[list]:
             order.item_text,
             order.quantity if order.quantity is not None else "",
             order.amount_pkr if order.amount_pkr is not None else "",
+            order.amount_usd if order.amount_usd is not None else "",
             order.phone,
             order.address_hint,
             order.status,
@@ -489,8 +514,11 @@ def summarize(orders: list[Order], messages: list[Message]) -> dict:
         "orders_found": len(orders),
         "by_status": by_status,
         "needs_review": sum(1 for o in orders if o.needs_review),
-        "priced_orders": sum(1 for o in orders if o.amount_pkr is not None),
+        "priced_orders": sum(1 for o in orders
+                             if o.amount_pkr is not None
+                             or o.amount_usd is not None),
         "total_value_pkr": sum(o.amount_pkr or 0 for o in orders),
+        "total_value_usd": round(sum(o.amount_usd or 0 for o in orders), 2),
     }
 
 
@@ -520,6 +548,9 @@ def cmd_orders(args: argparse.Namespace) -> int:
           "  (missing phone / amount / quantity / address in chat)")
     print(f"  Priced total:    PKR {summary['total_value_pkr']:,}"
           f"  across {summary['priced_orders']} priced order(s)")
+    if summary["total_value_usd"]:
+        print(f"                   USD {summary['total_value_usd']:,.2f}"
+              "  (kept separate, never converted)")
 
     if args.json:
         print(json.dumps(summary, indent=2))
@@ -528,8 +559,9 @@ def cmd_orders(args: argparse.Namespace) -> int:
         print("\nDry run — nothing written. Draft rows:")
         for row in rows:
             print(f"  #{row[0]} {row[1]} {row[3]}  qty={row[5] or '?'}"
-                  f"  PKR {row[6] or '?'}  {row[9]}"
-                  f"{'  [NEEDS REVIEW]' if row[11] else ''}")
+                  f"  PKR {row[6] or '?'}"
+                  f"{f'  USD {row[7]}' if row[7] != '' else ''}  {row[10]}"
+                  f"{'  [NEEDS REVIEW]' if row[12] else ''}")
         return 0
 
     out_dir = Path(args.out_dir) if args.out_dir else source.parent
