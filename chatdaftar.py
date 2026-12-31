@@ -141,6 +141,33 @@ QTY_PATTERNS = (
     re.compile(r"\b(?:quantity|qty)\s*[:=]?\s*(\d{1,3})\b", re.I),
 )
 
+# Shops write quantities as words as often as digits: "do pieces",
+# "teen packets", "تین پیکٹ". A number word only counts when a unit
+# noun follows it, so "bhej do" (send it) is never read as quantity 2.
+NUMBER_WORDS = {
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "paanch": 5, "panch": 5,
+    "chhe": 6, "chhay": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10,
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "ایک": 1, "دو": 2, "تین": 3, "چار": 4, "پانچ": 5, "چھ": 6,
+    "سات": 7, "آٹھ": 8, "نو": 9, "دس": 10,
+}
+QTY_WORD_RE = re.compile(
+    r"\b(" + "|".join(re.escape(w) for w in NUMBER_WORDS) + r")\s+"
+    r"(?:pieces?|pcs|packets?|packs?|pairs?|bottles?|boxes|kg|dozen|"
+    r"پیس|پیکٹ|جوڑے)\b", re.I)
+
+
+def _quantity(text: str) -> int | None:
+    qty = _first_int(QTY_PATTERNS, text)
+    if qty is not None:
+        return qty
+    match = QTY_WORD_RE.search(text)
+    if match:
+        return NUMBER_WORDS[match.group(1).lower()]
+    return None
+
+
 MONEY_PATTERNS = (
     re.compile(r"\b(?:rs\.?|pkr)\s*([\d][\d,]*)\b", re.I),
     re.compile(r"\b([\d][\d,]*)\s*/-", re.I),
@@ -295,7 +322,7 @@ STATUS_RANK = {"Pending": 0, "Confirmed": 1, "Dispatched": 2,
 def _is_order_start(text: str) -> bool:
     low = text.lower()
     has_intent = any(w in low for w in INTENT_WORDS)
-    has_qty = _first_int(QTY_PATTERNS, text) is not None
+    has_qty = _quantity(text) is not None
     has_money = (_first_int(MONEY_PATTERNS, text) is not None
                  or _first_float(USD_PATTERNS, text) is not None)
     return has_intent or (has_qty and has_money) or (has_qty and has_intent)
@@ -309,7 +336,7 @@ def _carries_order_detail(text: str) -> bool:
         or _payment(text)
         or _first_int(MONEY_PATTERNS, text) is not None
         or _first_float(USD_PATTERNS, text) is not None
-        or _first_int(QTY_PATTERNS, text) is not None
+        or _quantity(text) is not None
     )
 
 
@@ -349,7 +376,7 @@ def extract_orders(messages: list[Message]) -> list[Order]:
             _status(msg.text) is not None
             or _payment(msg.text) != ""
             or (recent.customer != msg.sender
-                and _first_int(QTY_PATTERNS, msg.text) is None)
+                and _quantity(msg.text) is None)
         )
         if _is_order_start(msg.text) and not is_update and not (
             within and recent.customer == msg.sender
@@ -401,7 +428,7 @@ def _mark_possible_duplicates(orders: list[Order]) -> None:
 def _absorb(order: Order, msg: Message) -> None:
     order.texts.append(msg.text)
     order.last_when = msg.when
-    qty = _first_int(QTY_PATTERNS, msg.text)
+    qty = _quantity(msg.text)
     if qty is not None and order.quantity is None:
         order.quantity = qty
     amount = _first_int(MONEY_PATTERNS, msg.text)
@@ -547,6 +574,47 @@ def write_xlsx(path: Path, rows: list[list]) -> None:
         zf.writestr("xl/worksheets/sheet1.xml", sheet)
 
 
+def write_html(path: Path, rows: list[list], summary: dict) -> None:
+    """Write a printable, standalone order book (orders.html).
+
+    One self-contained file with inline CSS — open it in any browser
+    and print it for the counter. All chat text is escaped, and rows
+    needing review are highlighted so they cannot be missed on paper.
+    """
+    head = "".join(f"<th>{escape(str(c))}</th>" for c in COLUMNS)
+    body_rows = []
+    for row in rows:
+        cls = ' class="review"' if row[12] else ""
+        if row[10] == "Cancelled":
+            cls = ' class="cancelled"'
+        cells = "".join(f"<td>{escape(str(v))}</td>" for v in row)
+        body_rows.append(f"<tr{cls}>{cells}</tr>")
+    html = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>ChatDaftar order book</title>
+<style>
+body{{font-family:system-ui,sans-serif;margin:24px;color:#17202a}}
+h1{{font-size:20px;margin:0 0 4px}} p{{color:#555;margin:0 0 16px}}
+table{{border-collapse:collapse;width:100%;font-size:13px}}
+th,td{{border:1px solid #ccd;padding:6px 8px;text-align:left;
+vertical-align:top}} th{{background:#0f766e;color:#fff}}
+tr.review{{background:#fff7e0}} tr.cancelled{{color:#999;
+text-decoration:line-through}}
+@media print{{body{{margin:8px}}}}
+</style></head><body>
+<h1>Order book</h1>
+<p>{summary['orders_found']} order(s) drafted &middot;
+{summary['needs_review']} need review &middot;
+priced total PKR {summary['total_value_pkr']:,}
+(cancelled orders excluded). Drafted by ChatDaftar from a chat
+export — check flagged rows before dispatch.</p>
+<table><thead><tr>{head}</tr></thead>
+<tbody>{''.join(body_rows)}</tbody></table>
+</body></html>
+"""
+    path.write_text(html, encoding="utf-8")
+
+
 def summarize(orders: list[Order], messages: list[Message]) -> dict:
     by_status: dict[str, int] = {}
     for order in orders:
@@ -646,6 +714,10 @@ def cmd_orders(args: argparse.Namespace) -> int:
     write_xlsx(xlsx_path, rows)
     print(f"\nWrote {csv_path}")
     print(f"Wrote {xlsx_path}")
+    if args.html:
+        html_path = out_dir / "orders.html"
+        write_html(html_path, rows, summary)
+        print(f"Wrote {html_path} (printable order book)")
     print("Original chat export untouched. Review flagged rows before use.")
     return 0
 
@@ -675,6 +747,8 @@ def main(argv: list[str] | None = None) -> int:
                         choices=["Pending", "Confirmed", "Dispatched",
                                  "Delivered", "Cancelled"],
                         help="Only orders with this status")
+    orders.add_argument("--html", action="store_true",
+                        help="Also write a printable orders.html book")
     orders.add_argument("--json", action="store_true",
                         help="Also print the summary as JSON")
     orders.set_defaults(func=cmd_orders)
