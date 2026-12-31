@@ -183,3 +183,61 @@ class UrduUsdFilterTests(unittest.TestCase):
             cd.filter_orders(orders, since=date(2027, 1, 1)), [])
         self.assertEqual(
             len(cd.filter_orders(orders, until=date(2026, 12, 31))), 2)
+
+
+class CancelDuplicateHtmlTests(unittest.TestCase):
+    def test_cancelled_is_terminal_and_excluded_from_total(self):
+        text = ("31/12/2026, 9:05 am - Ahmed: 2x earbuds chahiye Rs 4,500\n"
+                "31/12/2026, 9:06 am - Ahmed: House 1 Street 2, 0300-1234567\n"
+                "31/12/2026, 10:00 am - Shop: bhej diya hai\n"
+                "31/12/2026, 11:00 am - Ahmed: sorry, order cancel kar diya\n")
+        orders = cd.extract_orders(cd.parse_chat(text))
+        self.assertEqual(orders[0].status, "Cancelled")
+        summary = cd.summarize(orders, cd.parse_chat(text))
+        self.assertEqual(summary["total_value_pkr"], 0)  # not money owed
+        self.assertEqual(summary["priced_orders"], 0)
+        self.assertEqual(
+            len(cd.filter_orders(orders, status="Cancelled")), 1)
+
+    def test_new_order_after_cancellation_starts_fresh(self):
+        text = ("31/12/2026, 9:05 am - Ahmed: 1x cable chahiye Rs 500\n"
+                "31/12/2026, 9:30 am - Ahmed: cancel kar do wo wala\n"
+                "31/12/2026, 10:00 am - Ahmed: 2x charger chahiye Rs 1,200\n")
+        orders = cd.extract_orders(cd.parse_chat(text))
+        self.assertEqual(len(orders), 2)
+        self.assertEqual(orders[1].quantity, 2)
+        self.assertEqual(orders[1].status, "Pending")
+
+    def test_possible_duplicate_flagged_not_merged(self):
+        text = ("31/12/2026, 9:05 am - Ahmed: 2x earbuds chahiye Rs 4,500, "
+                "0300-1234567, House 1 Street 2\n"
+                "01/01/2027, 8:05 am - Ahmed: 2x earbuds chahiye Rs 4,500, "
+                "0300-1234567, House 1 Street 2\n")
+        orders = cd.extract_orders(cd.parse_chat(text))
+        self.assertEqual(len(orders), 2)  # flagged, never merged away
+        self.assertIsNone(orders[0].possible_duplicate_of)
+        self.assertEqual(orders[1].possible_duplicate_of, 1)
+        self.assertTrue(any("possible duplicate of order #1" in r
+                            for r in orders[1].review_reasons()))
+
+    def test_number_word_quantities(self):
+        self.assertEqual(cd._quantity("do pieces chahiye"), 2)
+        self.assertEqual(cd._quantity("teen packets bhej dein"), 3)
+        self.assertEqual(cd._quantity("تین پیکٹ چاہیے"), 3)
+        self.assertIsNone(cd._quantity("bhej do"))  # verb, not quantity
+        text = "31/12/2026, 9:05 am - Fatima: do pieces cover chahiye\n"
+        orders = cd.extract_orders(cd.parse_chat(text))
+        self.assertEqual(orders[0].quantity, 2)
+
+    def test_html_book_written_and_escaped(self):
+        text = ("31/12/2026, 9:05 am - Ahmed <b>: 1x cable chahiye "
+                "Rs 500, 0300-1234567, House 1 Street 2\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            chat = Path(tmp) / "chat.txt"
+            chat.write_text(text, encoding="utf-8")
+            rc = cd.main(["orders", str(chat), "--html"])
+            self.assertEqual(rc, 0)
+            html = (Path(tmp) / "orders.html").read_text(encoding="utf-8")
+            self.assertIn("Order book", html)
+            self.assertIn("Ahmed &lt;b&gt;", html)  # chat text escaped
+            self.assertNotIn("Ahmed <b>", html)
