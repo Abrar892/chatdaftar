@@ -147,3 +147,39 @@ class OutputTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UrduUsdFilterTests(unittest.TestCase):
+    URDU = (
+        "31/12/2026, 9:05 am - علی: مجھے 2x جوتے چاہیے، 4500 روپے\n"
+        "31/12/2026, 9:06 am - علی: گھر نمبر 5، گلی 2۔ موبائل 0300-1234567\n"
+        "31/12/2026, 10:00 am - دکان: تصدیق ہو گئی، بھیج دیا ہے\n"
+        "31/12/2026, 6:00 pm - علی: مل گیا، شکریہ\n"
+    )
+
+    def test_urdu_script_order(self):
+        orders = cd.extract_orders(cd.parse_chat(self.URDU))
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(orders[0].amount_pkr, 4500)
+        self.assertEqual(orders[0].status, "Delivered")
+        self.assertTrue(orders[0].address_hint)
+
+    def test_usd_kept_separate_never_converted(self):
+        text = ("31/12/2026, 9:05 am - Sara: order 1x bag chahiye, $25.50\n"
+                "31/12/2026, 9:06 am - Sara: House 1 Street 2, 0321-9876543\n")
+        orders = cd.extract_orders(cd.parse_chat(text))
+        self.assertEqual(orders[0].amount_usd, 25.50)
+        self.assertIsNone(orders[0].amount_pkr)
+        self.assertFalse(orders[0].needs_review)
+        summary = cd.summarize(orders, cd.parse_chat(text))
+        self.assertEqual(summary["total_value_usd"], 25.50)
+        self.assertEqual(summary["total_value_pkr"], 0)
+
+    def test_date_and_status_filters(self):
+        from datetime import date
+        orders = cd.extract_orders(cd.parse_chat(ANDROID))
+        self.assertEqual(len(cd.filter_orders(orders, status="Delivered")), 1)
+        self.assertEqual(
+            cd.filter_orders(orders, since=date(2027, 1, 1)), [])
+        self.assertEqual(
+            len(cd.filter_orders(orders, until=date(2026, 12, 31))), 2)
