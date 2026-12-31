@@ -172,6 +172,12 @@ INTENT_WORDS = (
 )
 
 STATUS_RULES = (
+    # Cancelled is checked first and is terminal: a cancelled order must
+    # never be dispatched or counted in the priced total, even if the
+    # chat earlier said "bhej diya".
+    ("Cancelled", ("cancelled", "canceled", "cancel kar diya",
+                   "cancel ho gaya", "cancel kar do", "order cancel",
+                   "منسوخ", "کینسل")),
     ("Delivered", ("delivered", "mil gaya", "mil gya", "receive ho gaya",
                    "received", "pohanch gaya", "ponch gaya", "مل گیا",
                    "پہنچ گیا")),
@@ -202,6 +208,7 @@ class Order:
     status: str = "Pending"
     payment: str = ""
     last_when: datetime | None = None
+    possible_duplicate_of: int | None = None  # 1-based order number
 
     @property
     def item_text(self) -> str:
@@ -218,6 +225,10 @@ class Order:
             reasons.append("no quantity in chat")
         if not self.address_hint:
             reasons.append("no address cue in chat")
+        if self.possible_duplicate_of is not None:
+            reasons.append(
+                f"possible duplicate of order "
+                f"#{self.possible_duplicate_of} - check before dispatch")
         return reasons
 
     @property
@@ -277,7 +288,8 @@ def _payment(text: str) -> str:
     return ""
 
 
-STATUS_RANK = {"Pending": 0, "Confirmed": 1, "Dispatched": 2, "Delivered": 3}
+STATUS_RANK = {"Pending": 0, "Confirmed": 1, "Dispatched": 2,
+               "Delivered": 3, "Cancelled": 4}
 
 
 def _is_order_start(text: str) -> bool:
@@ -333,7 +345,7 @@ def extract_orders(messages: list[Message]) -> list[Order]:
         # though it contains order words. Same for a reply from the
         # other side of the chat with no quantity of its own
         # ("address bhej dein").
-        is_update = within and (
+        is_update = within and recent.status not in ("Cancelled", "Delivered") and (
             _status(msg.text) is not None
             or _payment(msg.text) != ""
             or (recent.customer != msg.sender
@@ -352,7 +364,38 @@ def extract_orders(messages: list[Message]) -> list[Order]:
         elif within and _carries_order_detail(msg.text):
             _absorb(recent, msg)
         # Anything else is ordinary chat — ignored, never guessed at.
+    _mark_possible_duplicates(orders)
     return orders
+
+
+def _mark_possible_duplicates(orders: list[Order]) -> None:
+    """Flag a later order that looks like the same order sent twice.
+
+    Same customer within 24 hours with the same phone, or the same
+    quantity and amount, is worth a human check before dispatching
+    twice. It is only a flag — rows are never merged or deleted.
+    """
+    for i, order in enumerate(orders):
+        if order.status == "Cancelled":
+            continue
+        for j, earlier in enumerate(orders[:i]):
+            if earlier.status == "Cancelled":
+                continue
+            if order.customer.lower() != earlier.customer.lower():
+                continue
+            if order.when - earlier.when > timedelta(hours=24):
+                continue
+            same_phone = bool(order.phone) and order.phone == earlier.phone
+            same_basket = (
+                order.quantity is not None
+                and order.quantity == earlier.quantity
+                and ((order.amount_pkr is not None
+                      and order.amount_pkr == earlier.amount_pkr)
+                     or (order.amount_usd is not None
+                         and order.amount_usd == earlier.amount_usd)))
+            if same_phone or same_basket:
+                order.possible_duplicate_of = j + 1
+                break
 
 
 def _absorb(order: Order, msg: Message) -> None:
@@ -514,11 +557,15 @@ def summarize(orders: list[Order], messages: list[Message]) -> dict:
         "orders_found": len(orders),
         "by_status": by_status,
         "needs_review": sum(1 for o in orders if o.needs_review),
+        # Cancelled orders are listed but never counted as money owed.
         "priced_orders": sum(1 for o in orders
-                             if o.amount_pkr is not None
-                             or o.amount_usd is not None),
-        "total_value_pkr": sum(o.amount_pkr or 0 for o in orders),
-        "total_value_usd": round(sum(o.amount_usd or 0 for o in orders), 2),
+                             if o.status != "Cancelled"
+                             and (o.amount_pkr is not None
+                                  or o.amount_usd is not None)),
+        "total_value_pkr": sum(o.amount_pkr or 0 for o in orders
+                               if o.status != "Cancelled"),
+        "total_value_usd": round(sum(o.amount_usd or 0 for o in orders
+                                     if o.status != "Cancelled"), 2),
     }
 
 
@@ -567,7 +614,8 @@ def cmd_orders(args: argparse.Namespace) -> int:
     print(f"  Messages read:   {summary['messages_read']}"
           f"  (media skipped: {summary['media_skipped']})")
     print(f"  Orders drafted:  {summary['orders_found']}")
-    for status in ("Pending", "Confirmed", "Dispatched", "Delivered"):
+    for status in ("Pending", "Confirmed", "Dispatched", "Delivered",
+                   "Cancelled"):
         if summary["by_status"].get(status):
             print(f"    {status:<12} {summary['by_status'][status]}")
     print(f"  Needs review:    {summary['needs_review']}"
@@ -625,7 +673,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Only orders on/before this date")
     orders.add_argument("--status",
                         choices=["Pending", "Confirmed", "Dispatched",
-                                 "Delivered"],
+                                 "Delivered", "Cancelled"],
                         help="Only orders with this status")
     orders.add_argument("--json", action="store_true",
                         help="Also print the summary as JSON")
