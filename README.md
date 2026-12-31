@@ -27,8 +27,8 @@ your customer list to a server. ChatDaftar does none of that.
 - Detects order-like messages with **transparent rules** (no AI, no
   black box): quantities (`2x`, `x2`, `3 pieces`), money (`Rs 4,500`,
   `PKR 1200`, `4500/-`), Pakistani mobiles (`0300-1234567`,
-  `+92 321 9876543`), address cues, and status words in **English and
-  Roman Urdu** — `confirm kar diya`, `bhej diya`, `mil gaya`, `COD`,
+  `+92 321 9876543`), address cues, and status words in **English, Roman
+  Urdu and Urdu script** (چاہیے، بھیج دیا، مل گیا) — `confirm kar diya`, `bhej diya`, `mil gaya`, `COD`,
   `Easypaisa`, `JazzCash`.
 - Groups each order's scattered messages into one row: customer, item
   text, quantity, amount, phone, address hint, status
@@ -37,7 +37,12 @@ your customer list to a server. ChatDaftar does none of that.
   text, so Excel cannot eat the leading zero.
 - Flags every uncertain row **"Needs review"** with the reason
   (no phone / amount / quantity / address in chat).
-- Prints a summary: orders found, status counts, priced total in PKR.
+- **USD amounts** (`$25.50`, `USD 40`) get their own column and total —
+  never converted to PKR at a guessed rate.
+- Filter a daily book with `--since YYYY-MM-DD`, `--until YYYY-MM-DD`
+  and `--status Delivered`.
+- Prints a summary: orders found, status counts, priced totals in PKR
+  and USD, kept separate.
 
 ## The trust rule
 

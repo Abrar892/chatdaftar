@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 — 2026-12-31
+
+- Urdu-script order/status/address words (چاہیے، آرڈر، بھیج دیا، مل گیا،
+  تصدیق، گھر/گلی/محلہ) alongside English and Roman Urdu; روپے amounts.
+- USD amounts in their own column/total, never converted to PKR.
+- `--since` / `--until` / `--status` filters for daily order books.
+- Tests: 17/17.
+
 ## 1.0.0 — 2026-12-31
 
 First release.
