@@ -40,7 +40,17 @@ your customer list to a server. ChatDaftar does none of that.
 - **USD amounts** (`$25.50`, `USD 40`) get their own column and total —
   never converted to PKR at a guessed rate.
 - Filter a daily book with `--since YYYY-MM-DD`, `--until YYYY-MM-DD`
-  and `--status Delivered`.
+  and `--status Delivered` (or `Cancelled`).
+- **Cancelled orders** (`cancel kar diya`, `order cancel`, منسوخ) are
+  terminal: listed in the book, never counted in the priced total, and
+  a fresh order after a cancellation starts a new row.
+- **Possible-duplicate warning:** the same customer sending the same
+  basket/phone again within 24 hours is flagged "possible duplicate —
+  check before dispatch" (flagged only, never merged or deleted).
+- Quantities written as words count too — `do pieces`, `teen packets`,
+  تین پیکٹ — in English, Roman Urdu and Urdu script.
+- `--html` also writes a **printable orders.html** book for the counter,
+  with review rows highlighted and cancelled rows struck through.
 - Prints a summary: orders found, status counts, priced totals in PKR
   and USD, kept separate.
 
@@ -74,7 +84,7 @@ python chatdaftar.py orders examples/sample-chat.txt --dry-run
 ```
 
 ```
-ChatDaftar 1.0.0 — sample-chat.txt
+ChatDaftar 1.2.0 — sample-chat.txt
   Messages read:   10  (media skipped: 1)
   Orders drafted:  2
     Pending      1
@@ -122,9 +132,10 @@ plain lists at the top of `chatdaftar.py`. Add your shop's words.
 python -m unittest discover -s tests -v
 ```
 
-14 tests: Android + iOS parsing, multi-line messages, Roman Urdu status
-words, international phone formats, review flagging, CSV/XLSX output
-with leading-zero-safe phone numbers.
+22 tests: Android + iOS parsing, multi-line messages, Roman Urdu and
+Urdu-script status words, number-word quantities, cancelled and
+possible-duplicate orders, USD separation, filters, review flagging,
+CSV/XLSX/HTML output with leading-zero-safe phone numbers.
 
 ## License
 
@@ -134,4 +145,5 @@ MIT — free for personal and commercial use. See [LICENSE](LICENSE).
 
 Keywords: whatsapp orders to excel, whatsapp chat to excel, order book
 pakistan, whatsapp business orders tab removed, small shop order
-management, offline order tracker, roman urdu, daftar, khata.
+management, offline order tracker, roman urdu, daftar, khata,
+printable order book, cancelled order tracker, duplicate order check.

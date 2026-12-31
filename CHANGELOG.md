@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0 — 2026-12-31
+
+- Cancelled orders (`cancel kar diya`, `order cancel`, منسوخ) are
+  terminal, excluded from priced totals, and `--status Cancelled`
+  filters them; a new order after a cancellation starts a fresh row.
+- Possible-duplicate flag: same customer, same phone or same
+  quantity+amount within 24 hours is flagged for a human check before
+  dispatch (never merged or deleted).
+- Number-word quantities in English, Roman Urdu and Urdu script
+  (`do pieces`, `teen packets`, تین پیکٹ); "bhej do" is not a quantity.
+- `--html` writes a printable, standalone orders.html order book with
+  review rows highlighted and cancelled rows struck through.
+- Tests: 22/22.
+
 ## 1.1.0 — 2026-12-31
 
 - Urdu-script order/status/address words (چاہیے، آرڈر، بھیج دیا، مل گیا،
