@@ -27,7 +27,7 @@ import re
 import sys
 import zipfile
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -526,6 +526,31 @@ def summarize(orders: list[Order], messages: list[Message]) -> dict:
 # CLI
 # --------------------------------------------------------------------------
 
+def filter_orders(orders: list[Order], since: date | None = None,
+                  until: date | None = None,
+                  status: str | None = None) -> list[Order]:
+    """Keep only orders in a date range / status (shop's daily book)."""
+    kept = []
+    for order in orders:
+        day = order.when.date()
+        if since and day < since:
+            continue
+        if until and day > until:
+            continue
+        if status and order.status.lower() != status.lower():
+            continue
+        kept.append(order)
+    return kept
+
+
+def _parse_day(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"date must be YYYY-MM-DD, got {value!r}")
+
+
 def cmd_orders(args: argparse.Namespace) -> int:
     source = Path(args.chat)
     if not source.is_file():
@@ -533,7 +558,8 @@ def cmd_orders(args: argparse.Namespace) -> int:
         return 2
     text = source.read_text(encoding="utf-8-sig", errors="replace")
     messages = parse_chat(text)
-    orders = extract_orders(messages)
+    orders = filter_orders(extract_orders(messages), since=args.since,
+                           until=args.until, status=args.status)
     summary = summarize(orders, messages)
     rows = order_rows(orders)
 
@@ -593,6 +619,14 @@ def main(argv: list[str] | None = None) -> int:
     orders.add_argument("--out-dir",
                         help="Where to write orders.csv / orders.xlsx "
                              "(default: beside the chat file)")
+    orders.add_argument("--since", type=_parse_day, metavar="YYYY-MM-DD",
+                        help="Only orders on/after this date")
+    orders.add_argument("--until", type=_parse_day, metavar="YYYY-MM-DD",
+                        help="Only orders on/before this date")
+    orders.add_argument("--status",
+                        choices=["Pending", "Confirmed", "Dispatched",
+                                 "Delivered"],
+                        help="Only orders with this status")
     orders.add_argument("--json", action="store_true",
                         help="Also print the summary as JSON")
     orders.set_defaults(func=cmd_orders)
